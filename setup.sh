@@ -16,28 +16,37 @@ prepend_to_file() {  # prepend_to_file <file> <text>
   rm -f "$tmp"
 }
 
-# After the repo moves, the line written by an earlier run points at a file that is gone.
-# Rewriting it where it stands keeps its load order. Lines pointing at an existing file
-# belong to something else and are left alone.
-repoint_moved_line() {  # repoint_moved_line <file> <prefix> <path>; prints the old path
-  local file="$1" prefix="$2" path="$3" line old="" tmp
-  tmp="$(mktemp)"
+# After the repo moves, lines written by earlier runs point at files that are gone. The first
+# is rewritten where it stands, which keeps its load order; the rest are duplicates and go.
+# Only plain absolute paths count as ours: one with $, ~ or quotes is the user's own line,
+# and only its shell or app can tell whether the file exists.
+repoint_moved_lines() {  # repoint_moved_lines <file> <section or ""> <prefix> <path>; prints the old paths
+  local file="$1" section="$2" prefix="$3" path="$4" line target moved="" tmp
+  local current="$prefix\"$path\"" has_current="" in_section=""
+  [[ -z "$section" ]] && in_section=1
+  grep -qxF "$current" "$file" && has_current=1
+  tmp="$(mktemp)" || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ -z "$old" && "$line" == "$prefix\""*"/dotfiles/${path##*/}\"" ]]; then
-      old="${line#"$prefix\""}"
-      old="${old%\"}"
-      if [[ -e "$old" ]]; then
-        old=""
-      else
-        line="$prefix\"$path\""
+    if [[ -n "$section" && "$line" == "["* ]]; then
+      if [[ "$line" == "$section" ]]; then in_section=1; else in_section=""; fi
+    fi
+    if [[ -n "$in_section" && "$line" == "$prefix\""*"/dotfiles/${path##*/}\"" ]]; then
+      target="${line#"$prefix\""}"
+      target="${target%\"}"
+      if [[ "$target" == /* && "$target" != *[\$~\"\'\`\\]* && ! -e "$target" ]]; then
+        moved="${moved:+$moved, }$target"
+        [[ -n "$has_current" ]] && continue
+        line="$current"
+        has_current=1
       fi
     fi
     printf '%s\n' "$line"
-  done < "$file" > "$tmp"
-  [[ -n "$old" ]] && cat "$tmp" > "$file"
+  done < "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
+  if [[ -n "$moved" ]]; then
+    cat "$tmp" > "$file" || { rm -f "$tmp"; return 1; }
+  fi
   rm -f "$tmp"
-  [[ -n "$old" ]] || return 1
-  printf '%s\n' "$old"
+  printf '%s' "$moved"
 }
 
 find_brew() {
@@ -93,10 +102,11 @@ fi
 step "Shell config"
 ZSHRC_LINE="source \"$REPO_DIR/dotfiles/zshrc\""
 touch "$HOME/.zshrc"
-if grep -qxF "$ZSHRC_LINE" "$HOME/.zshrc"; then
+MOVED_FROM="$(repoint_moved_lines "$HOME/.zshrc" "" 'source ' "$REPO_DIR/dotfiles/zshrc")"
+if [[ -n "$MOVED_FROM" ]]; then
+  note "updated ~/.zshrc to source it from here instead of $MOVED_FROM"
+elif grep -qxF "$ZSHRC_LINE" "$HOME/.zshrc"; then
   note "already sourced from ~/.zshrc"
-elif OLD_PATH="$(repoint_moved_line "$HOME/.zshrc" 'source ' "$REPO_DIR/dotfiles/zshrc")"; then
-  note "updated ~/.zshrc to source it from here instead of $OLD_PATH"
 else
   printf '\n%s\n' "$ZSHRC_LINE" >> "$HOME/.zshrc"
   note "added to the end of ~/.zshrc"
@@ -107,10 +117,11 @@ GHOSTTY_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/ghostty/config"
 GHOSTTY_LINE="config-file = \"$REPO_DIR/dotfiles/ghostty\""
 mkdir -p "$(dirname "$GHOSTTY_CONFIG")"
 touch "$GHOSTTY_CONFIG"
-if grep -qxF "$GHOSTTY_LINE" "$GHOSTTY_CONFIG"; then
+MOVED_FROM="$(repoint_moved_lines "$GHOSTTY_CONFIG" "" 'config-file = ' "$REPO_DIR/dotfiles/ghostty")"
+if [[ -n "$MOVED_FROM" ]]; then
+  note "updated $GHOSTTY_CONFIG to load it from here instead of $MOVED_FROM"
+elif grep -qxF "$GHOSTTY_LINE" "$GHOSTTY_CONFIG"; then
   note "already loaded from $GHOSTTY_CONFIG"
-elif OLD_PATH="$(repoint_moved_line "$GHOSTTY_CONFIG" 'config-file = ' "$REPO_DIR/dotfiles/ghostty")"; then
-  note "updated $GHOSTTY_CONFIG to load it from here instead of $OLD_PATH"
 else
   printf '\n%s\n' "$GHOSTTY_LINE" >> "$GHOSTTY_CONFIG"
   note "added to the end of $GHOSTTY_CONFIG (applies to new Ghostty windows)"
@@ -142,10 +153,11 @@ fi
 step "Git config"
 GIT_INCLUDE="$REPO_DIR/dotfiles/gitconfig"
 touch "$HOME/.gitconfig"
-if git config --global --get-all include.path 2>/dev/null | grep -qxF "$GIT_INCLUDE"; then
+MOVED_FROM="$(repoint_moved_lines "$HOME/.gitconfig" '[include]' $'\tpath = ' "$GIT_INCLUDE")"
+if [[ -n "$MOVED_FROM" ]]; then
+  note "updated ~/.gitconfig to include it from here instead of $MOVED_FROM"
+elif git config --global --get-all include.path 2>/dev/null | grep -qxF "$GIT_INCLUDE"; then
   note "already included from ~/.gitconfig"
-elif OLD_PATH="$(repoint_moved_line "$HOME/.gitconfig" $'\tpath = ' "$GIT_INCLUDE")"; then
-  note "updated ~/.gitconfig to include it from here instead of $OLD_PATH"
 else
   # At the top, so anything already in ~/.gitconfig takes precedence.
   prepend_to_file "$HOME/.gitconfig" "$(printf '[include]\n\tpath = "%s"\n' "$GIT_INCLUDE")"
