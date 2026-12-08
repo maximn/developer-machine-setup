@@ -98,3 +98,39 @@ jobs:
             echo "$output"
             exit 1
           fi
+      - name: After the repo moves, a re-run points every config at the new place
+        # Last, because it moves the checkout out from under the steps that follow.
+        run: |
+          old="$GITHUB_WORKSPACE"
+          new="$GITHUB_WORKSPACE-moved"
+          configs=(~/.zshrc ~/.gitconfig ~/.config/ghostty/config)
+          # Lines that only look like ours must survive: another dotfiles repo, and a
+          # path the shell expands.
+          mkdir -p "$RUNNER_TEMP/elsewhere/dotfiles" && touch "$RUNNER_TEMP/elsewhere/dotfiles/zshrc"
+          # shellcheck disable=SC2016 # the $HOME line must stay unexpanded
+          unrelated=("source \"$RUNNER_TEMP/elsewhere/dotfiles/zshrc\"" 'source "$HOME/mine/dotfiles/zshrc"')
+          printf '%s\n' "${unrelated[@]}" >> ~/.zshrc
+          positions() {  # line number of each repo line, which a move must not change
+            for dotfile in zshrc gitconfig ghostty; do
+              grep -nF "/dotfiles/$dotfile\"" "${configs[@]}" | grep -F "$1/" | cut -d: -f1,2
+            done
+          }
+          before="$(positions "$old")"
+          trap 'cd / && mv "$new" "$old"' EXIT
+          cd / && mv "$old" "$new"
+          "$new/setup.sh"
+          if grep -nF "$old/dotfiles/" "${configs[@]}"; then
+            echo "still pointing at the repo's old location"
+            exit 1
+          fi
+          for dotfile in zshrc gitconfig ghostty; do
+            count="$(cat "${configs[@]}" | grep -cF "$new/dotfiles/$dotfile\"" || true)"
+            if [[ "$count" != 1 ]]; then
+              echo "$dotfile is loaded $count times, expected once"
+              exit 1
+            fi
+          done
+          diff -u <(echo "$before") <(positions "$new") || { echo "a repo line moved"; exit 1; }
+          for line in "${unrelated[@]}"; do
+            grep -qxF "$line" ~/.zshrc || { echo "unrelated line was changed: $line"; exit 1; }
+          done
