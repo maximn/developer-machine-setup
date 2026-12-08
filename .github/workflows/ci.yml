@@ -98,3 +98,23 @@ jobs:
             echo "$output"
             exit 1
           fi
+      - name: After the repo moves, a re-run points every config at the new place
+        # Last, because it moves the checkout out from under the steps that follow.
+        run: |
+          old="$GITHUB_WORKSPACE"
+          new="$GITHUB_WORKSPACE-moved"
+          configs=(~/.zshrc ~/.gitconfig ~/.config/ghostty/config)
+          trap 'cd / && mv "$new" "$old"' EXIT
+          cd / && mv "$old" "$new"
+          "$new/setup.sh"
+          if grep -nF "$old/dotfiles/" "${configs[@]}"; then
+            echo "still pointing at the repo's old location"
+            exit 1
+          fi
+          for dotfile in zshrc gitconfig ghostty; do
+            count="$(cat "${configs[@]}" | grep -cF "$new/dotfiles/$dotfile\"")"
+            if [[ "$count" != 1 ]]; then
+              echo "$dotfile is loaded $count times, expected once"
+              exit 1
+            fi
+          done

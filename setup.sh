@@ -16,6 +16,30 @@ prepend_to_file() {  # prepend_to_file <file> <text>
   rm -f "$tmp"
 }
 
+# After the repo moves, the line written by an earlier run points at a file that is gone.
+# Rewriting it where it stands keeps its load order. Lines pointing at an existing file
+# belong to something else and are left alone.
+repoint_moved_line() {  # repoint_moved_line <file> <prefix> <path>; prints the old path
+  local file="$1" prefix="$2" path="$3" line old="" tmp
+  tmp="$(mktemp)"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ -z "$old" && "$line" == "$prefix\""*"/dotfiles/${path##*/}\"" ]]; then
+      old="${line#"$prefix\""}"
+      old="${old%\"}"
+      if [[ -e "$old" ]]; then
+        old=""
+      else
+        line="$prefix\"$path\""
+      fi
+    fi
+    printf '%s\n' "$line"
+  done < "$file" > "$tmp"
+  [[ -n "$old" ]] && cat "$tmp" > "$file"
+  rm -f "$tmp"
+  [[ -n "$old" ]] || return 1
+  printf '%s\n' "$old"
+}
+
 find_brew() {
   command -v brew 2>/dev/null && return
   local candidate
@@ -71,6 +95,8 @@ ZSHRC_LINE="source \"$REPO_DIR/dotfiles/zshrc\""
 touch "$HOME/.zshrc"
 if grep -qxF "$ZSHRC_LINE" "$HOME/.zshrc"; then
   note "already sourced from ~/.zshrc"
+elif OLD_PATH="$(repoint_moved_line "$HOME/.zshrc" 'source ' "$REPO_DIR/dotfiles/zshrc")"; then
+  note "updated ~/.zshrc to source it from here instead of $OLD_PATH"
 else
   printf '\n%s\n' "$ZSHRC_LINE" >> "$HOME/.zshrc"
   note "added to the end of ~/.zshrc"
@@ -83,6 +109,8 @@ mkdir -p "$(dirname "$GHOSTTY_CONFIG")"
 touch "$GHOSTTY_CONFIG"
 if grep -qxF "$GHOSTTY_LINE" "$GHOSTTY_CONFIG"; then
   note "already loaded from $GHOSTTY_CONFIG"
+elif OLD_PATH="$(repoint_moved_line "$GHOSTTY_CONFIG" 'config-file = ' "$REPO_DIR/dotfiles/ghostty")"; then
+  note "updated $GHOSTTY_CONFIG to load it from here instead of $OLD_PATH"
 else
   printf '\n%s\n' "$GHOSTTY_LINE" >> "$GHOSTTY_CONFIG"
   note "added to the end of $GHOSTTY_CONFIG (applies to new Ghostty windows)"
@@ -116,6 +144,8 @@ GIT_INCLUDE="$REPO_DIR/dotfiles/gitconfig"
 touch "$HOME/.gitconfig"
 if git config --global --get-all include.path 2>/dev/null | grep -qxF "$GIT_INCLUDE"; then
   note "already included from ~/.gitconfig"
+elif OLD_PATH="$(repoint_moved_line "$HOME/.gitconfig" $'\tpath = ' "$GIT_INCLUDE")"; then
+  note "updated ~/.gitconfig to include it from here instead of $OLD_PATH"
 else
   # At the top, so anything already in ~/.gitconfig takes precedence.
   prepend_to_file "$HOME/.gitconfig" "$(printf '[include]\n\tpath = "%s"\n' "$GIT_INCLUDE")"
